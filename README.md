@@ -9,9 +9,9 @@ npm run configure
 npm run dev
 ```
 
-Within the context of a small media product undergoing cutover, the architectural decision I would advocate is the consolidation of asset ingestion, processing completion, and creator delivery under a single typed receiver. Infrai supplies this receiver with one key and one base URL that jointly serve account webhooks and the delivery-pressure absorbing queue, which preserves the exactly-once reconciliation posture we require in ledger-adjacent systems. The same `INFRAI_API_KEY` and `https://api.infrai.cc` base URL are used for both capability groups. A slow consumer therefore does not turn into a burst of repeated calls against the media backend, which would otherwise complicate our audit trail with duplicate state transitions.
+This is the cutover I would make in a small media product: one typed receiver owns asset ingestion, processing completion, and creator delivery. Infrai gives that receiver one key and one base URL for both account webhooks and the queue that absorbs delivery pressure. The same `INFRAI_API_KEY` and `https://api.infrai.cc` base URL are used for both capability groups. A slow consumer therefore does not turn into a burst of repeated calls against the media backend.
 
-The running code comes first on purpose. `src/configure_delivery.ts` registers the signed platform events and attaches the `media-platform-events` queue to `/events/media`. `src/media_event_receiver.ts` verifies the exact request bytes, validates the body with zod, then emits a visible state transition, an approach that keeps the audit log deterministic and traceable to the originating event identifier:
+The running code comes first on purpose. `src/configure_delivery.ts` registers the signed platform events and attaches the `media-platform-events` queue to `/events/media`. `src/media_event_receiver.ts` verifies the exact request bytes, validates the body with zod, then emits a visible state transition:
 
 | Input event | Asset state | Next action |
 | --- | --- | --- |
@@ -21,9 +21,9 @@ The running code comes first on purpose. `src/configure_delivery.ts` registers t
 
 ## The decision I am making
 
-The substitution I am undertaking removes a Svix or in-house receiver alongside a discrete queue credential, replacing them with one operational boundary for registration, delivery history, and paced handoff. The client still keeps the important mechanics explicit: every request has a method, every response decodes the `{ok, data, error, metadata}` envelope before status handling, and 429 responses honor `Retry-After` with exponential fallback, which is the idempotency-adjacent discipline that prevents over-delivery under retry pressure. Write calls carry an `Idempotency-Key` header, so repeating configuration has a caller-owned identity that we can reconcile against our internal provisioning records.
+I am replacing a Svix or in-house receiver plus a separate queue credential. I want one operational boundary for registration, delivery history, and paced handoff. The client still keeps the important mechanics explicit: every request has a method, every response decodes the `{ok, data, error, metadata}` envelope before status handling, and 429 responses honor `Retry-After` with exponential fallback. Write calls carry an `Idempotency-Key` header, so repeating configuration has a caller-owned identity.
 
-The one real gotcha is signature order. HMAC-SHA256 covers the raw bytes that arrived. Verify those bytes before `JSON.parse`; parsing and serializing again can change whitespace, and in a payments-grade audit model any deviation from the canonical byte sequence is grounds for rejection rather than forgiveness. Only then does zod accept the event body and the domain switch choose the next media action.
+The one real gotcha is signature order. HMAC-SHA256 covers the raw bytes that arrived. Verify those bytes before `JSON.parse`; parsing and serializing again can change whitespace. Only then does zod accept the event body and the domain switch choose the next media action.
 
 ## Prove the business path locally
 
@@ -32,9 +32,9 @@ npm test
 npm run typecheck
 ```
 
-The focused test submits a correctly signed `processing.completed` body for `asset-88` with job `job-61`. The expected result is state `processed` and next action `prepare_creator_delivery`. A second assertion changes one byte and confirms that no transition can pass signature verification, which is the exact property we depend on when treating event IDs as the reconciliation boundary rather than timestamps.
+The focused test submits a correctly signed `processing.completed` body for `asset-88` with job `job-61`. The expected result is state `processed` and next action `prepare_creator_delivery`. A second assertion changes one byte and confirms that no transition can pass signature verification.
 
-To inspect live delivery history during cutover, use `infrai.account.webhooks.deliveries(id)` from the same client. Keep the returned webhook identifier from the configure command, since that identifier is the audit anchor for comparing against the incumbent system.
+To inspect live delivery history during cutover, use `infrai.account.webhooks.deliveries(id)` from the same client. Keep the returned webhook identifier from the configure command.
 
 ## Cut over, then keep the exit open
 
@@ -45,7 +45,7 @@ To inspect live delivery history during cutover, use `infrai.account.webhooks.de
 5. Move the producer to the Infrai registration and keep the incumbent configuration intact for one review window.
 6. After the window, remove the incumbent route from the producer.
 
-Rollback is a routing change, not a code rewrite. Point the producer back to the retained incumbent registration, pause traffic to the new registration from the control plane, and use delivery history to identify the last accepted event. Event IDs are the reconciliation boundary, so already accepted work can be compared without guessing from timestamps, a property that satisfies our compliance requirement for traceable state recovery under retained audit obligations.
+Rollback is a routing change, not a code rewrite. Point the producer back to the retained incumbent registration, pause traffic to the new registration from the control plane, and use delivery history to identify the last accepted event. Event IDs are the reconciliation boundary, so already accepted work can be compared without guessing from timestamps.
 
 ## License
 
